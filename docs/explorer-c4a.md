@@ -204,7 +204,7 @@ audit as non-blocking:
   snapshot would be a stronger long-term population model.
 
 C4b is the blackbody spectrum, against the existing Planck implementation as
-the single source of truth. C4c reconnects the corrected IPAC spectroscopy
+the single source of truth: see [`explorer-c4b.md`](explorer-c4b.md). C4c reconnects the corrected IPAC spectroscopy
 to the selected planet, keeping measurement, interpretation and annotation
 in three separate layers — a molecule label must never become a detected
 molecule because a wavelength falls near a known band.

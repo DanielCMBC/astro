@@ -76,6 +76,14 @@ jobs:
       - name: HR diagram integration tests (Explorer C4a)
         run: pytest tests/regression/test_explorer_c4a.py -q
 
+      # C4b's radiation core accepted three kinds of physically meaningless
+      # input and returned ordinary-looking numbers - a negative temperature
+      # gave a positive sigma T^4, because the fourth power is even. The
+      # independent check here is that pi*integral(B_lambda dlambda) equals
+      # sigma T^4 by two routes that share no code.
+      - name: Blackbody spectrum integration tests (Explorer C4b)
+        run: pytest tests/regression/test_explorer_c4b.py -q
+
       - name: Full test suite
         run: pytest -q
 
