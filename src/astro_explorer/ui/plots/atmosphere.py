@@ -4,14 +4,61 @@ Each spectrum is drawn as its own series with its own legend entry naming
 the instrument, facility and publication.  Nothing is merged, so a Hubble
 WFC3 measurement and a JWST NIRSpec measurement of the same planet remain
 visibly distinct observations.
+
+Explorer C4c moved the science out of this module, the same way C4a did for
+the HR diagram and C4b for the Planck curve. Everything drawn now comes
+from a :class:`~astro_explorer.spectroscopy.planet_spectra.PlanetSpectra`,
+and three decisions this figure used to make on its own moved with it:
+
+* **the y-axis wording.** It was ``"Transit depth ({0})".format(...)``, a
+  literal, with the unit read off whichever spectrum happened to be first.
+  A series of an eclipse depth or a radius ratio would have been labelled a
+  transit depth, and the first series decided the label for the rest. The
+  quantity is now typed - see
+  :class:`~astro_explorer.spectroscopy.observable.ObservableKind` - and
+  series of different kinds never reach one axis;
+* **what a missing uncertainty looks like.** ``yerr_array()`` returned
+  zeros for unknown errors, so a point with no published precision drew as
+  a claim of perfect precision. Points whose uncertainty is unpublished are
+  now drawn hollow, with no bar, and named in the legend;
+* **whether a file failed to parse.** The old code asked
+  ``getattr(collection, "errors", None)``, which answers the same thing for
+  "no failures" and "this object never had the attribute". Load state is
+  structural now and the figure states it.
+
+What this module still may not do
+---------------------------------
+
+It formats and it draws. It does not infer a
+:class:`~astro_explorer.spectroscopy.molecular_evidence.DetectionStatus`,
+merge origins, convert units, or turn a band overlay near a feature into
+evidence of a molecule. The band guides are annotation and the figure
+carries :attr:`PlanetSpectra.band_caveat` whenever it draws them.
 """
 
 from __future__ import annotations
 
-import astropy.units as u
+import textwrap
+
 import numpy as np
 
-__all__ = ["draw_spectra", "draw_orbit"]
+from ...spectroscopy.planet_spectra import (
+    SEPARATE_ORIGINS_NOTE,
+    SEPARATE_ORIGINS_NOTE_WHEN_ABSENT,
+    PlanetSpectra,
+    planet_spectra,
+)
+
+__all__ = [
+    "draw_spectra",
+    "draw_orbit",
+    "spectra_for",
+    "UNKNOWN_UNCERTAINTY_LABEL",
+    "PARTIAL_UNCERTAINTY_LABEL",
+    "MORE_MEASUREMENTS_LABEL",
+    "CAVEAT_COLOR",
+    "CAVEAT_BOX",
+]
 
 #: Distinct colours for overlaid spectra.
 _PALETTE = (
@@ -19,101 +66,359 @@ _PALETTE = (
     "#B279A2", "#9D755D", "#72B7B2", "#EECA3B",
 )
 
+#: The legend entry for points drawn without an error bar because none was
+#: published. A published +-0 also draws without a visible bar, so the two
+#: are separated by the marker: filled with caps for a measured
+#: uncertainty, hollow for an absent one.
+UNKNOWN_UNCERTAINTY_LABEL = "uncertainty not published"
 
-def draw_spectra(axes, collection, *, bands=(), max_legend_entries: int = 8):
-    """Plot every spectrum in a collection as a separate series."""
-    axes.clear()
+#: Exactly one side published. Not the same claim as neither side.
+#:
+#: Drawing these as "uncertainty not published" would discard a real
+#: measured error, and mirroring the known side onto the unknown one would
+#: invent a symmetric uncertainty the authors did not publish. The bar is
+#: drawn on the known side only, uncapped, with its own marker.
+PARTIAL_UNCERTAINTY_LABEL = "uncertainty published on one side only"
 
-    if collection is None or collection.is_empty:
-        planet = getattr(collection, "planet", "this planet")
-        axes.text(
-            0.5,
-            0.5,
-            "No local atmospheric spectra found for {0}.".format(planet),
-            ha="center",
-            va="center",
-            color="crimson",
-            transform=axes.transAxes,
-        )
-        axes.set_title("Atmospheric spectra")
-        errors = getattr(collection, "errors", None)
-        if errors:
-            axes.text(
-                0.5, 0.35, "\n".join(errors[:3]), ha="center", va="top",
-                transform=axes.transAxes, fontsize=7, color="0.4",
-            )
-        return axes
+#: What the legend says when there are more origins than it can list.
+#:
+#: WASP-39 b has 27 committed measurements. The old code drew no legend at
+#: all past the cap, which is the worst of the three options: the series
+#: are still visibly separate colours and nothing on the figure says whose
+#: they are. Naming the first few and counting the rest keeps the promise
+#: that origins are identifiable, and the panel lists every one.
+MORE_MEASUREMENTS_LABEL = "... and {0} more measurement{1}; see the panel"
 
-    all_wavelengths = []
-    for index, spectrum in enumerate(collection):
-        color = _PALETTE[index % len(_PALETTE)]
-        wavelength = spectrum.wavelength.to_value(u.micron)
-        values = spectrum.value.value
-        all_wavelengths.append(wavelength)
+#: The caveats are the safeguard against the figure overstating a detection
+#: or implying merged measurements, so they are typeset to be read.
+#:
+#: They were pale grey on the plot's own background, one line above the
+#: axis, which is present-but-invisible - and an unreadable disclosure is
+#: the same as no disclosure. Near-black on an opaque card, in space
+#: reserved for it below the data, is the whole fix.
+CAVEAT_COLOR = "#141414"
+CAVEAT_BOX = {
+    "boxstyle": "round,pad=0.45",
+    "facecolor": "#fbf9f2",
+    "edgecolor": "#8d8677",
+    "linewidth": 0.7,
+    "alpha": 0.97,
+}
 
-        # The bandwidth is the x error bar, not the signal. Confusing the two
-        # was the original parser bug.
-        xerr = None
-        if spectrum.bandwidth is not None:
-            half_width = 0.5 * spectrum.bandwidth.to_value(u.micron)
-            if np.any(np.isfinite(half_width)):
-                xerr = np.where(np.isfinite(half_width), half_width, 0.0)
 
-        yerr = spectrum.yerr_array()
+def spectra_for(collection, **kwargs):
+    """The selected planet's spectra model, from a reader's collection.
 
-        axes.errorbar(
-            wavelength,
-            values,
-            yerr=yerr,
-            xerr=xerr,
-            fmt="o",
-            markersize=3.5,
-            linewidth=1.0,
-            capsize=2,
-            alpha=0.85,
-            color=color,
-            label=spectrum.label,
-        )
+    The crossing point: this module asks the spectroscopy layer for the
+    planet's spectra and is told, rather than reading units and labels off
+    whichever measurement came first.
 
-    combined = np.concatenate(all_wavelengths)
-    low, high = float(np.nanmin(combined)), float(np.nanmax(combined))
-    span = max(high - low, 1e-3)
-    axes.set_xlim(low - 0.05 * span, high + 0.05 * span)
+    A :class:`~astro_explorer.spectroscopy.planet_spectra.PlanetSpectra` is
+    returned unchanged, so a caller that has already built one - with a
+    normalisation, or with an evidence table - keeps it.
+    """
+    if isinstance(collection, PlanetSpectra):
+        return collection
+    return planet_spectra(collection.planet, collection, **kwargs)
 
-    if bands:
-        from ...spectroscopy.normalization import band_overlays
 
-        for band, positions in band_overlays(bands, (low, high)):
-            for position in positions:
-                axes.axvline(position, color=band.color, alpha=0.22, linewidth=1.0, zorder=0)
-            axes.plot([], [], color=band.color, alpha=0.5, label="{0} bands".format(band.molecule))
+def _draw_unavailable(axes, model):
+    """State the reason. An empty panel reads as a broken selection."""
+    reasons = list(model.blockers)
+    for failure in model.parse_errors:
+        reasons.append(failure.message)
 
-    first = next(iter(collection))
-    axes.set_title(
-        "{0} - {1} spectra ({2} measurement{3})".format(
-            collection.planet,
-            first.spectrum_type or "atmospheric",
-            len(collection),
-            "" if len(collection) == 1 else "s",
-        )
+    wrapped = "\n\n".join(
+        "\n".join(textwrap.wrap(reason, width=72)) for reason in reasons
     )
-    axes.set_xlabel("Wavelength (microns)")
-    axes.set_ylabel("Transit depth ({0})".format(first.value.unit.to_string()))
-    axes.grid(True, linestyle=":", alpha=0.5)
-    if len(collection) <= max_legend_entries:
-        axes.legend(loc="best", fontsize=7)
     axes.text(
-        0.99,
-        0.01,
-        "Measurements are shown separately; instruments and publications are never merged.",
+        0.5,
+        0.55,
+        "{0}\n\n{1}".format(model.name, wrapped),
+        ha="center",
+        va="center",
+        color="crimson",
+        fontsize=8,
         transform=axes.transAxes,
-        ha="right",
+    )
+    # A blank 0-1 grid would imply there is something to read off it. The
+    # orbit view's unavailable branch strips its ticks for the same reason.
+    axes.set_xticks([])
+    axes.set_yticks([])
+    axes.set_title(model.title())
+    # "Each series is one instrument" describes nothing on an empty panel.
+    # The rule still holds; it is stated in the tense that matches what the
+    # reader is looking at.
+    axes.text(
+        0.5,
+        0.04,
+        "\n".join(textwrap.wrap(SEPARATE_ORIGINS_NOTE_WHEN_ABSENT, width=64)),
+        transform=axes.transAxes,
+        ha="center",
         va="bottom",
-        fontsize=7,
-        color="0.35",
+        fontsize=7.5,
+        color=CAVEAT_COLOR,
+        bbox=dict(CAVEAT_BOX),
     )
     return axes
 
+
+def _half_bandwidth(spectrum, unit):
+    """Half the band width, in ``unit``, as the x error bar.
+
+    NaN where no width was published: the band is drawn without a
+    horizontal bar rather than with a zero-width one, which would claim the
+    measurement was monochromatic.
+    """
+    if spectrum.bandwidth is None:
+        return None
+    half = 0.5 * spectrum.bandwidth.to_value(unit)
+    if not np.any(np.isfinite(half)):
+        return None
+    return half
+
+
+def draw_spectra(axes, collection, *, bands=(), max_legend_entries: int = 8, **kwargs):
+    """Plot every spectrum in a collection as a separate series."""
+    axes.clear()
+    model = spectra_for(collection, **kwargs) if collection is not None else None
+
+    if model is None or not model.is_available:
+        if model is None:
+            axes.text(
+                0.5,
+                0.5,
+                "No planet selected.",
+                ha="center",
+                va="center",
+                color="crimson",
+                transform=axes.transAxes,
+            )
+            axes.set_title("Atmospheric spectra")
+            return axes
+        return _draw_unavailable(axes, model)
+
+    wavelength_unit = model.wavelength_unit
+    drew_partial_uncertainty = False
+    drew_absent_uncertainty = False
+    # Legend entries are collected rather than left to matplotlib's own
+    # ordering, so the measurements can be truncated while the annotations
+    # - the band guides, the uncertainty markers - always survive.
+    series_entries: list[tuple[object, str]] = []
+    annotation_entries: list[tuple[object, str]] = []
+    extents: list[np.ndarray] = []
+
+    for index, (spectrum, legend) in enumerate(zip(model, model.legend_labels())):
+        color = _PALETTE[index % len(_PALETTE)]
+        wavelength = spectrum.wavelength.to_value(wavelength_unit)
+        values = spectrum.value.value
+
+        # The bandwidth is the x error bar, not the signal. Confusing the two
+        # was the original parser bug.
+        xerr = _half_bandwidth(spectrum, wavelength_unit)
+        yerr = spectrum.yerr_array()
+
+        # Three states of uncertainty, drawn as three marks. Both sides
+        # published (zero included) gets a capped bar; one side published
+        # gets an uncapped bar on that side only, because mirroring it would
+        # invent a symmetry the authors did not publish; neither side gets a
+        # hollow marker and no bar at all.
+        complete = spectrum.uncertainty_complete
+        partial = spectrum.uncertainty_partial
+        absent = spectrum.uncertainty_absent
+        if yerr is None:
+            complete = np.zeros(len(spectrum), dtype=bool)
+            partial = np.zeros(len(spectrum), dtype=bool)
+            absent = np.ones(len(spectrum), dtype=bool)
+            low_edge = high_edge = values
+        else:
+            low_edge = np.where(spectrum.error_minus_known, values - yerr[0], values)
+            high_edge = np.where(spectrum.error_plus_known, values + yerr[1], values)
+        extents.append(np.concatenate([low_edge, high_edge]))
+
+        def subset(array, mask):
+            return None if array is None else np.asarray(array)[..., mask]
+
+        handle = None
+        if np.any(complete):
+            handle = axes.errorbar(
+                wavelength[complete],
+                values[complete],
+                yerr=subset(yerr, complete),
+                xerr=subset(xerr, complete),
+                fmt="o",
+                markersize=3.5,
+                linewidth=1.0,
+                capsize=2,
+                alpha=0.85,
+                color=color,
+            )
+
+        if np.any(partial):
+            drew_partial_uncertainty = True
+            axes.vlines(
+                wavelength[partial],
+                low_edge[partial],
+                high_edge[partial],
+                color=color,
+                linewidth=1.0,
+                alpha=0.85,
+            )
+            one_sided = axes.errorbar(
+                wavelength[partial],
+                values[partial],
+                yerr=None,
+                xerr=subset(xerr, partial),
+                fmt="D",
+                markersize=3.5,
+                linewidth=1.0,
+                alpha=0.85,
+                color=color,
+            )
+            handle = handle if handle is not None else one_sided
+
+        if np.any(absent):
+            drew_absent_uncertainty = True
+            hollow = axes.errorbar(
+                wavelength[absent],
+                values[absent],
+                yerr=None,
+                xerr=subset(xerr, absent),
+                fmt="s",
+                markersize=4.0,
+                markerfacecolor="none",
+                linewidth=1.0,
+                alpha=0.85,
+                color=color,
+            )
+            handle = handle if handle is not None else hollow
+
+        if handle is not None:
+            series_entries.append((handle, legend))
+
+    span_range = model.wavelength_range()
+    if span_range is not None:
+        low, high = span_range
+        span = max(high - low, 1e-3)
+        axes.set_xlim(low - 0.05 * span, high + 0.05 * span)
+
+    caveats = [SEPARATE_ORIGINS_NOTE]
+
+    if bands and span_range is not None:
+        from ...spectroscopy.normalization import band_overlays
+
+        for band, positions in band_overlays(bands, span_range, unit=wavelength_unit):
+            for position in positions:
+                axes.axvline(
+                    position, color=band.color, alpha=0.22, linewidth=1.0, zorder=0
+                )
+            # "indicative band", never the molecule's bare name: a legend
+            # entry reading "CO2" beside a spectrum is a detection claim.
+            proxy = axes.plot([], [], color=band.color, alpha=0.5)[0]
+            annotation_entries.append(
+                (proxy, "{0} indicative band".format(band.molecule))
+            )
+        caveats.insert(0, model.band_caveat)
+
+    if drew_partial_uncertainty:
+        proxy = axes.plot(
+            [], [], linestyle="none", marker="D", color="0.35", markersize=3.5
+        )[0]
+        annotation_entries.append((proxy, PARTIAL_UNCERTAINTY_LABEL))
+        caveats.append(
+            "Diamonds: one uncertainty side published; the bar is drawn on "
+            "that side only and the other side is not mirrored."
+        )
+
+    if drew_absent_uncertainty:
+        proxy = axes.plot(
+            [],
+            [],
+            linestyle="none",
+            marker="s",
+            markerfacecolor="none",
+            color="0.35",
+            markersize=4.0,
+        )[0]
+        annotation_entries.append((proxy, UNKNOWN_UNCERTAINTY_LABEL))
+        caveats.append(
+            "Hollow squares: no uncertainty published for that point. "
+            "Not a published zero."
+        )
+
+    axes.set_title(model.title())
+    axes.set_xlabel(model.wavelength_axis_label)
+    axes.set_ylabel(model.axis_label)
+    axes.grid(True, linestyle=":", alpha=0.5)
+
+    caveat_text = "\n".join(
+        "\n".join(textwrap.wrap(line, width=76)) for line in caveats
+    )
+    # Reserve a band under the data for the caveat card, so it is read
+    # against empty axes rather than laid over the spectrum. Doing it with
+    # the y limits rather than with a figure-level annotation keeps the card
+    # inside the axes, where no embedding can clip it away.
+    _reserve_caveat_band(axes, extents, lines=caveat_text.count("\n") + 1)
+
+    shown = series_entries[:max_legend_entries]
+    hidden = len(series_entries) - len(shown)
+    entries = list(shown)
+    if hidden > 0:
+        entries.append(
+            (
+                axes.plot([], [], linestyle="none")[0],
+                MORE_MEASUREMENTS_LABEL.format(hidden, "" if hidden == 1 else "s"),
+            )
+        )
+    entries.extend(annotation_entries)
+    if entries:
+        handles, labels = zip(*entries)
+        # Outside the axes. With 27 origins a "best" legend lands in the
+        # middle of the spectrum, and on WASP-39 b that is the 3-6 micron
+        # region the figure exists to show.
+        axes.legend(
+            handles,
+            labels,
+            loc="upper left",
+            bbox_to_anchor=(1.01, 1.0),
+            borderaxespad=0.0,
+            fontsize=7,
+            framealpha=0.95,
+        )
+
+    axes.text(
+        0.5,
+        0.015,
+        caveat_text,
+        transform=axes.transAxes,
+        ha="center",
+        va="bottom",
+        fontsize=7.5,
+        color=CAVEAT_COLOR,
+        bbox=dict(CAVEAT_BOX),
+        zorder=12,
+    )
+    return axes
+
+
+def _reserve_caveat_band(axes, extents, *, lines: int) -> None:
+    """Pad the y axis downward so the caveat card sits below the data.
+
+    The caveats are part of the figure's contract, so they may not be laid
+    over the measurements and they may not be pushed outside the axes where
+    an embedding can clip them. Reserving axis space is the one option that
+    is neither.
+    """
+    if not extents:
+        return
+    combined = np.concatenate(extents)
+    finite = combined[np.isfinite(combined)]
+    if finite.size == 0:
+        return
+    low, high = float(np.min(finite)), float(np.max(finite))
+    span = high - low if high > low else max(abs(high), 1.0) * 0.1
+    reserved = span * (0.05 + 0.05 * max(lines, 1))
+    axes.set_ylim(low - reserved, high + 0.06 * span)
 
 def draw_orbit(axes, record, mean_anomaly=None, *, time_label: str = ""):
     """Top-down orbit view with an honest treatment of unknown elements."""

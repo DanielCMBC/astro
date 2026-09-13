@@ -28,7 +28,21 @@ __all__ = [
     "MolecularBand",
     "load_signatures",
     "band_overlays",
+    "BAND_OVERLAY_CAVEAT",
 ]
+
+#: The sentence that must appear wherever band overlays are drawn.
+#:
+#: ``atmospheric_signatures.json`` holds indicative band *centres* - CO2 near
+#: 4.3 micron and so on. They are orientation guides, not line lists, not
+#: retrievals and not detections. A vertical line at 4.3 micron crossing a
+#: measured spectrum is a coincidence of the x axis; treating it as evidence
+#: is turning wavelength proximity into a scientific claim, which is why the
+#: caveat is a constant the figure is tested against rather than a comment.
+BAND_OVERLAY_CAVEAT = (
+    "Indicative molecular band centres for orientation only; overlaying "
+    "them is not a detection."
+)
 
 
 class Normalization(str, Enum):
@@ -57,11 +71,19 @@ class Normalization(str, Enum):
 
 
 def normalize(spectrum: Spectrum, mode: Normalization) -> Spectrum:
-    """Return a copy of ``spectrum`` with its values transformed.
+    """Return a **copy** of ``spectrum`` with its values transformed.
+
+    Display-only, and a copy for that reason: the source :class:`Spectrum`
+    is frozen and is never written back to, so a normalised view cannot
+    become the measurement of record. Nothing here touches a file or a
+    cache either - the transformation exists between the model and the
+    figure and nowhere else.
 
     Uncertainties are transformed consistently: a shift leaves them alone, a
     scaling divides them by the same factor.  The mode is recorded in the
-    returned spectrum's ``note`` so a plot legend cannot lose it.
+    returned spectrum's ``note`` so a plot legend cannot lose it, and an
+    absent uncertainty stays ``None`` rather than becoming an array of
+    zeros on the way through.
     """
     if mode is Normalization.NONE:
         return spectrum
@@ -90,20 +112,12 @@ def normalize(spectrum: Spectrum, mode: Normalization) -> Spectrum:
         )
 
     note = "; ".join(part for part in (spectrum.note, mode.label) if part)
-    return Spectrum(
-        planet=spectrum.planet,
-        spectrum_type=spectrum.spectrum_type,
-        facility=spectrum.facility,
-        instrument=spectrum.instrument,
-        wavelength=spectrum.wavelength,
-        value=new_values,
-        bandwidth=spectrum.bandwidth,
-        error_plus=err_plus,
-        error_minus=err_minus,
-        reference=spectrum.reference,
-        source_file=spectrum.source_file,
-        note=note,
-        metadata=dict(spectrum.metadata),
+    # ``_replace`` copies every other field, the observable kind included: a
+    # mean-subtracted transit depth is still a transit depth, displayed
+    # differently. Rebuilding the dataclass field by field is how a new
+    # field silently stops surviving normalisation.
+    return spectrum._replace(
+        value=new_values, error_plus=err_plus, error_minus=err_minus, note=note
     )
 
 
@@ -117,10 +131,7 @@ class MolecularBand:
 
     @property
     def caveat(self) -> str:
-        return (
-            "Indicative band centres for orientation only; overlaying them is "
-            "not a detection."
-        )
+        return BAND_OVERLAY_CAVEAT
 
 
 def load_signatures(path) -> list[MolecularBand]:

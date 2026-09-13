@@ -21,7 +21,8 @@ from ..data.synchronizer import SyncResult, synchronize
 from ..provenance import unknown
 from ..spectroscopy.ipac import read_planet_spectra
 from ..spectroscopy.molecular_evidence import load_evidence
-from ..spectroscopy.normalization import load_signatures
+from ..spectroscopy.normalization import Normalization, load_signatures
+from ..spectroscopy.planet_spectra import planet_spectra
 from .state import AppState
 
 __all__ = ["Controller"]
@@ -93,8 +94,29 @@ class Controller:
 
     # -- queries ---------------------------------------------------------
     def spectra_for(self, planet_name: str):
-        """Local atmospheric spectra, kept separate per measurement."""
+        """Local atmospheric spectra, kept separate per measurement.
+
+        Reads committed files and nothing else. There is no archive
+        fallback and no download here: an ordinary selection of a planet
+        with no local table returns an empty collection, which the model
+        turns into a stated reason. Importing new spectroscopy would be a
+        separate, explicit operation.
+        """
         return read_planet_spectra(planet_name, self.resources.spectra_directories())
+
+    def planet_spectra(self, planet_name: str, *, normalization=Normalization.NONE):
+        """The selected planet's spectra model (Explorer C4c).
+
+        The figure and the information panel are given this one object, so
+        they cannot disagree about the observable, the display unit, how
+        many points there are or which local files failed to parse.
+        """
+        return planet_spectra(
+            planet_name,
+            self.spectra_for(planet_name),
+            evidence=self.state.evidence,
+            normalization=normalization,
+        )
 
     def distance_lines(self, planet_name: str) -> list[str]:
         """Earth-to-system distance block (roadmap section 10.1)."""

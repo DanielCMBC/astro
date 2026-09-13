@@ -309,11 +309,14 @@ class ExoplanetScientificSuite:
         self.canvas_radius.draw()
         self.canvas_blackbody.draw()
 
-        collection = self.controller.spectra_for(planet_name)
-        draw_spectra(self.ax_spectra, collection, bands=self.signatures)
+        # One model, drawn by the figure and described by the panel, so the
+        # two cannot disagree about how many measurements there are or which
+        # files failed to parse.
+        spectra = self.controller.planet_spectra(planet_name)
+        draw_spectra(self.ax_spectra, spectra, bands=self.signatures)
         self.canvas_spectra.draw()
 
-        self._update_evidence(planet_name, collection)
+        self._update_evidence(planet_name, spectra)
         self._set_text(self.data_text, "\n".join(self.controller.data_report()))
 
     def _update_overview(self, record) -> None:
@@ -357,20 +360,27 @@ class ExoplanetScientificSuite:
         )
         self.canvas_orbit.draw()
 
-    def _update_evidence(self, planet_name: str, collection) -> None:
+    def _update_evidence(self, planet_name: str, spectra) -> None:
+        """Interpretation above, measurement below, and never the reverse.
+
+        The evidence block is published statements about molecules; the
+        spectra block is what was measured. A band overlay appears in
+        neither: it is annotation, and it is on the figure.
+        """
         lines = ["Molecular evidence for {0}".format(planet_name), ""]
         lines += self.state.evidence.describe_planet(planet_name)
-        lines += ["", "Local spectra ({0} measurement(s)):".format(len(collection))]
-        if collection.is_empty:
-            lines.append("  none found in the bundled tables directory")
+        lines += ["", "Local spectra ({0} measurement(s)):".format(len(spectra))]
+        if not spectra.is_available:
+            lines.extend("  " + reason for reason in spectra.blockers)
         else:
-            for spectrum in collection:
+            for spectrum in spectra:
                 lines.append("")
                 lines.extend("  " + line for line in spectrum.describe())
-        errors = getattr(collection, "errors", None)
-        if errors:
+        # Structural load state, not a getattr fallback: "no local file" and
+        # "a local file that would not parse" are different answers.
+        if spectra.has_parse_errors:
             lines += ["", "Files that could not be parsed:"]
-            lines += ["  " + error for error in errors]
+            lines += ["  " + failure.message for failure in spectra.parse_errors]
         self._set_text(self.evidence_text, "\n".join(lines))
 
 

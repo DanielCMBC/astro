@@ -16,24 +16,45 @@ the resulting :class:`~astro_explorer.spectroscopy.models.Spectrum`.
 
 Positional parsing is never used, not even as a fallback: a table whose
 columns cannot be identified by name is rejected rather than guessed at.
+
+Explorer C4c added two things and removed one.
+
+The reader now records *what the value column is*. ``PL_TRANDEP`` is a
+transit depth because the NASA column is defined as one, so the resulting
+:class:`~astro_explorer.spectroscopy.models.Spectrum` carries
+:attr:`~astro_explorer.spectroscopy.observable.ObservableKind.TRANSIT_DEPTH`
+and a plot no longer has to assume it - see
+:data:`COLUMN_OBSERVABLES`.
+
+Which files belong to a planet is decided by
+:class:`~astro_explorer.spectroscopy.identity.PlanetKey`, so the anchoring
+that keeps ``K2-18 b`` away from ``K2-180 b`` is one rule shared with every
+other consumer rather than a private regex in this module.
+
+And :func:`read_planet_spectra` no longer attaches its failures with
+``setattr``: they are a declared field of the collection, because whether a
+local file failed to parse is scientific load state and a view must not have
+to discover it through a ``getattr`` fallback.
 """
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 import astropy.units as u
 import numpy as np
 from astropy.table import Table
 
-from .models import Spectrum, SpectrumCollection
+from .identity import PlanetKey, resolve_planet_key
+from .models import Spectrum, SpectrumCollection, SpectrumParseFailure
+from .observable import ObservableKind
 
 __all__ = [
     "read_ipac_spectrum",
     "read_planet_spectra",
     "spectrum_files_for_planet",
     "REQUIRED_COLUMNS",
+    "COLUMN_OBSERVABLES",
     "SpectrumParseError",
 ]
 
@@ -47,6 +68,18 @@ REQUIRED_COLUMNS = ("CENTRALWAVELNG", "PL_TRANDEP")
 
 #: Optional columns, used when present.
 OPTIONAL_COLUMNS = ("BANDWIDTH", "PL_TRANDEPERR1", "PL_TRANDEPERR2")
+
+#: Which measured quantity each value column holds (Explorer C4c).
+#:
+#: The reader is what knows this. ``PL_TRANDEP`` is a transit depth because
+#: the NASA column is defined as one, and a plot downstream should not have
+#: to guess from the numbers - a transit depth, an eclipse depth and a
+#: radius ratio are all dimensionless and all plotted against wavelength.
+COLUMN_OBSERVABLES = {
+    "PL_TRANDEP": ObservableKind.TRANSIT_DEPTH,
+    "PL_OCCDEP": ObservableKind.ECLIPSE_DEPTH,
+    "PL_RATROR": ObservableKind.RADIUS_RATIO,
+}
 
 #: Header keywords carrying provenance.
 _METADATA_KEYS = ("PL_NAME", "SPEC_TYPE", "INSTRUMENT", "FACILITY", "REFERENCE", "NOTE")
@@ -160,6 +193,7 @@ def read_ipac_spectrum(path) -> Spectrum:
         return np.abs(quantity[keep])
 
     return Spectrum(
+        observable=COLUMN_OBSERVABLES.get("PL_TRANDEP", ObservableKind.UNKNOWN),
         planet=_keyword(keywords, table.meta, "PL_NAME"),
         spectrum_type=_keyword(keywords, table.meta, "SPEC_TYPE"),
         facility=_keyword(keywords, table.meta, "FACILITY"),
@@ -176,19 +210,22 @@ def read_ipac_spectrum(path) -> Spectrum:
     )
 
 
-def _filename_stub(planet_name: str) -> str:
-    """The filename prefix NASA uses for a planet, e.g. ``55 Cnc e`` -> ``55_Cnc_e``."""
-    return re.sub(r"[ \-]", "_", planet_name.strip())
-
-
-def spectrum_files_for_planet(planet_name: str, directories) -> list[Path]:
+def spectrum_files_for_planet(planet_name: str | PlanetKey, directories) -> list[Path]:
     """Local ``.tbl`` files belonging to ``planet_name``.
 
     Matching is anchored on the ``<stub>_<number>`` pattern so that
-    ``K2-18 b`` does not also pick up ``K2-180 b``.
+    ``K2-18 b`` does not also pick up ``K2-180 b``. The rule itself lives on
+    :class:`~astro_explorer.spectroscopy.identity.PlanetKey` rather than
+    here, so the selected-planet model and this reader cannot drift into
+    two different answers about which files are a planet's.
     """
-    stub = _filename_stub(planet_name)
-    pattern = re.compile(r"^{0}_[0-9]".format(re.escape(stub)))
+    key = (
+        planet_name
+        if isinstance(planet_name, PlanetKey)
+        else resolve_planet_key(planet_name)
+    )
+    if key.is_empty:
+        return []
 
     found: list[Path] = []
     seen: set[Path] = set()
@@ -196,8 +233,8 @@ def spectrum_files_for_planet(planet_name: str, directories) -> list[Path]:
         directory = Path(directory)
         if not directory.exists():
             continue
-        for candidate in sorted(directory.glob("{0}*.tbl".format(stub))):
-            if not pattern.match(candidate.name):
+        for candidate in sorted(directory.glob(key.glob_pattern)):
+            if not key.matches_filename(candidate.name):
                 continue
             resolved = candidate.resolve()
             if resolved not in seen:
@@ -206,21 +243,33 @@ def spectrum_files_for_planet(planet_name: str, directories) -> list[Path]:
     return found
 
 
-def read_planet_spectra(planet_name: str, directories) -> SpectrumCollection:
+def read_planet_spectra(planet_name: str | PlanetKey, directories) -> SpectrumCollection:
     """Read every local spectrum for a planet, keeping them separate.
 
-    Unreadable files are skipped and reported through the collection's
-    ``errors`` attribute rather than raising, so one malformed table cannot
-    hide every other measurement for that planet.
-    """
-    collection = SpectrumCollection(planet=planet_name)
-    errors: list[str] = []
+    Unreadable files are skipped and recorded as
+    :class:`~astro_explorer.spectroscopy.models.SpectrumParseFailure`
+    entries on the collection rather than raising, so one malformed table
+    cannot hide every other measurement for that planet.
 
-    for path in spectrum_files_for_planet(planet_name, directories):
+    The failures are a declared field, not an attribute attached with
+    ``setattr`` afterwards. A view asking "did a local file fail to parse?"
+    gets a list either way, so "no local spectrum" and "a local spectrum
+    that would not read" stay two different answers instead of collapsing
+    into whatever ``getattr(collection, "errors", None)`` happens to return.
+    """
+    key = (
+        planet_name
+        if isinstance(planet_name, PlanetKey)
+        else resolve_planet_key(planet_name)
+    )
+    collection = SpectrumCollection(planet=key.display_name)
+
+    for path in spectrum_files_for_planet(key, directories):
         try:
             collection.add(read_ipac_spectrum(path))
         except SpectrumParseError as exc:
-            errors.append(str(exc))
+            collection.add_error(
+                SpectrumParseFailure(source_file=path.name, message=str(exc))
+            )
 
-    setattr(collection, "errors", errors)
     return collection

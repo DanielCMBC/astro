@@ -84,6 +84,14 @@ jobs:
       - name: Blackbody spectrum integration tests (Explorer C4b)
         run: pytest tests/regression/test_explorer_c4b.py -q
 
+      # C4c is the first panel that shows a measurement rather than a
+      # computed curve, and its failures are all silent ones: a missing
+      # uncertainty drawn as +-0, an eclipse depth labelled a transit depth
+      # because the first series was one, a band guide at 4.3 micron read as
+      # a CO2 detection. None of those looks wrong on the screen.
+      - name: Atmospheric spectroscopy integration tests (Explorer C4c)
+        run: pytest tests/regression/test_explorer_c4c.py -q
+
       - name: Full test suite
         run: pytest -q
 
