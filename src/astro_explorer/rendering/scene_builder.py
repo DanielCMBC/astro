@@ -798,12 +798,17 @@ def build_frame_scene(
     mean_anomalies = mean_anomalies or {}
 
     # The size model needs to know the tightest orbit in the system before it
-    # can decide how much the star may be inflated.
-    periapses = [
-        p.elements.periapsis.value_in(u.au)
-        for p in planets
-        if p.elements.periapsis.is_known
-    ]
+    # can decide how much the star may be inflated. A planet with no published
+    # eccentricity has no known periapsis, but it still has a drawn distance;
+    # leaving it out of the bound let a 12x WASP-39 swallow WASP-39 b's
+    # 0.048 AU orbit. Its semimajor axis bounds the star instead. This sizes
+    # a sphere on screen and feeds no scientific value.
+    periapses = []
+    for p in planets:
+        if p.elements.periapsis.is_known:
+            periapses.append(p.elements.periapsis.value_in(u.au))
+        elif p.elements.semimajor_axis.is_known:
+            periapses.append(p.elements.semimajor_axis.value_in(u.au))
     scale = DisplayScale.for_system(
         star.radius.value_in(u.R_sun, 0.0) * _SOLAR_RADIUS_AU or None,
         min(periapses) if periapses else None,

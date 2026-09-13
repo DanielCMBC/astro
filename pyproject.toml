@@ -48,6 +48,7 @@ all = [
 ]
 
 [project.scripts]
+astro-explorer = "astro_explorer.app.main:demo"
 astro-explorer-2d = "astro_explorer.app.main:main"
 
 [project.urls]

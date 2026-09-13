@@ -221,6 +221,25 @@ A final time-layer review accepted the split and raised two more:
 | coordinate epoch and space motion | not started - `SkyPosition` has no obstime, proper motion or radial velocity, so instantaneous absolute positions stay withheld. Opening that gate is the next coordinate-physics slice |
 | C4 scientific plot integration (HR diagram, blackbody, spectra) | done - C4a, C4b and C4c together; this is the coordinator-facing science MVP boundary |
 
+### MVP freeze / coordinator demo
+
+No new science subsystem in this pass; only launch, integration,
+readability, navigation, documentation and smoke tests.
+
+| Item | Status |
+|---|---|
+| one launch path | done - `astro-explorer` / `python -m astro_explorer.ui.demo_shell`; see [`mvp-demo.md`](mvp-demo.md) |
+| 3D application as the shell | done - `ui/demo_shell.py`; production `GLRenderer` onto a Tk canvas, orbit/pan/zoom/click-select |
+| science views follow the 3D selection | done - `app/demo_session.py`; one selection and one clock feed the panel, H-R, blackbody and spectrum |
+| showcase route | done - Kepler-11, HD 80606 b, WASP-39 b, TRAPPIST-1 e fallback |
+| resilient without GL | done - the 3D pane states why; science tabs still work |
+| star exaggeration bound for unknown eccentricity | fixed - `build_frame_scene` falls back to the semimajor axis, so WASP-39 is no longer drawn larger than WASP-39 b's orbit |
+| spectrum readability in the side tab | done - **Open larger** window per science tab; C4c figure layout unchanged |
+| smoke tests | done - `tests/regression/test_mvp_demo.py`, windowless and offline; named CI lines in the Python matrix and in the Mesa job, where the resize test executes |
+| quarter-period step | selected planet's own period only; no step and disabled buttons with the host star selected or no usable period |
+| C4c follow-up: mixed parse-failure wording | open |
+| C4c follow-up: IPAC unit fallback provenance | open |
+
 Deferred by review section 6: separating `active_coordinate_frame` from a
 `presentation_state`, which is wanted before the final timed free-flight
 camera and explicitly does not block Explorer B. A persistent internal

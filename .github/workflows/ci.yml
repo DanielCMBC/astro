@@ -92,6 +92,14 @@ jobs:
       - name: Atmospheric spectroscopy integration tests (Explorer C4c)
         run: pytest tests/regression/test_explorer_c4c.py -q
 
+      # The coordinator MVP walks the presenter's route through the session
+      # that decides everything the demo shell shows: one selection and one
+      # physical clock feeding the 3D scene and every science view, offline.
+      # Here without ModernGL, so its renderer test skips; the GL job below
+      # runs the same file with a real context.
+      - name: Coordinator MVP demo integration tests
+        run: pytest tests/regression/test_mvp_demo.py -q
+
       - name: Full test suite
         run: pytest -q
 
@@ -205,6 +213,12 @@ jobs:
       # that a normalised element must not be drawn like a measured one.
       - name: Scientific overlay tests (habitable zone, orientation)
         run: xvfb-run -a --server-args="-screen 0 1280x1024x24" pytest tests/regression/test_explorer_c.py tests/regression/test_explorer_c2.py -q
+
+      # The same MVP file as the test matrix, but with the render extra
+      # installed and a real context, so the viewport-resize test executes
+      # here instead of skipping.
+      - name: Coordinator MVP renderer integration tests
+        run: xvfb-run -a --server-args="-screen 0 1280x1024x24" pytest tests/regression/test_mvp_demo.py -q -rs
 
       - name: Render the slice, a full system, the approach and the orientation cases
         run: |

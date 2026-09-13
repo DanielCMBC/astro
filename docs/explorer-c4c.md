@@ -211,12 +211,16 @@ attached"*.
 `SpectrumParseFailure` records, so these two stay two different answers:
 
 ```text
-NO_LOCAL_SPECTRUM       nobody has published a spectrum of this planet
+NO_LOCAL_SPECTRUM       no committed spectrum for this planet
 SPECTRUM_PARSE_FAILED   a local file exists and would not read strictly
 ```
 
 A malformed table never hides the valid ones beside it: the valid
-measurements stay available *and* the failure is named on the figure.
+measurements stay available *and* the failure is kept in the model. With
+valid spectra present, the figure draws those measurements and the failure
+is named in the information/provenance panel ("Files that could not be
+parsed"); only when no spectrum is usable does the figure itself state the
+parse failure as its reason.
 
 ## Selected-planet identity
 

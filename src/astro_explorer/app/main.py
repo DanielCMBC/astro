@@ -1,4 +1,4 @@
-"""Entry point for the corrected 2D application."""
+"""Entry points: the coordinator demo and the corrected 2D application."""
 
 from __future__ import annotations
 
@@ -12,6 +12,14 @@ def main() -> int:
     creating a GUI.
     """
     from ..ui.main_window import run
+
+    run()
+    return 0
+
+
+def demo() -> int:
+    """Launch the coordinator demo: the 3D system with its science views."""
+    from ..ui.demo_shell import run
 
     run()
     return 0

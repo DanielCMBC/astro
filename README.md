@@ -92,6 +92,19 @@ never disturbs the working snapshot.
 | Molecular Evidence | detections grouped by how strong the evidence actually is |
 | Data & Provenance | source, solution policy, snapshot version, resource paths |
 
+## Coordinator demo
+
+```bash
+pip install -e ".[render]"
+astro-explorer            # or: python -m astro_explorer.ui.demo_shell
+```
+
+One offline window: the 3D system on the left; the selection's provenance
+panel, H-R diagram, host blackbody, atmospheric spectrum and evidence on the
+right. A route of four stops - Kepler-11, HD 80606 b, WASP-39 b and
+TRAPPIST-1 e as the fallback - is on the toolbar. See
+[`docs/mvp-demo.md`](docs/mvp-demo.md).
+
 ## The 3D vertical slice
 
 One host system, correct at every stage from the local snapshot to the

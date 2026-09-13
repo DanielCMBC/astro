@@ -328,6 +328,30 @@ def test_the_test_job_names_the_coordinate_inspector_step(workflow):
     assert names.index(named[0]["name"]) < names.index("Full test suite")
 
 
+def test_the_test_job_names_the_coordinator_mvp_step(workflow):
+    """The coordinator demo has its own CI line, before the full suite."""
+    steps = _steps(workflow, "tests")
+    named = [s for s in steps if "Coordinator MVP" in s.get("name", "")]
+    assert named, [s.get("name") for s in steps]
+    assert "test_mvp_demo.py" in named[0]["run"]
+
+    names = [s.get("name", "") for s in steps]
+    assert names.index(named[0]["name"]) < names.index("Full test suite")
+
+
+def test_the_gl_job_runs_the_coordinator_mvp_tests(workflow):
+    """The viewport-resize test needs ModernGL and a context.
+
+    The test matrix installs neither, so there it skips. Only the GL job,
+    which installs the render extra, can make it actually execute.
+    """
+    steps = _steps(workflow, "opengl")
+    named = [s for s in steps if "Coordinator MVP" in s.get("name", "")]
+    assert named, [s.get("name") for s in steps]
+    assert "test_mvp_demo.py" in named[0]["run"]
+    assert "xvfb-run" in named[0]["run"]
+
+
 def test_the_test_job_names_the_tangent_basis_step(workflow):
     """C3.5's convention checks get their own CI line.
 

@@ -794,6 +794,28 @@ class GLRenderer:
             np.ascontiguousarray(np.concatenate(index_blocks), dtype=np.uint32),
         )
 
+    def resize(self, width: int, height: int) -> None:
+        """Rebuild the framebuffers at a new size, keeping programs and meshes.
+
+        An interactive viewport follows its window, and recompiling every
+        shader for a resize would be the wrong price. The old attachments are
+        released explicitly: releasing a framebuffer does not release them.
+        """
+        width, height = max(int(width), 1), max(int(height), 1)
+        if (width, height) == (self.settings.width, self.settings.height):
+            return
+        for framebuffer in (self._msaa, self._resolve):
+            if framebuffer is None:
+                continue
+            for attachment in framebuffer.color_attachments:
+                attachment.release()
+            if framebuffer.depth_attachment is not None:
+                framebuffer.depth_attachment.release()
+            framebuffer.release()
+        self.settings.width = width
+        self.settings.height = height
+        self._build_framebuffer()
+
     # -- output ----------------------------------------------------------
     def save_png(self, image: np.ndarray, path) -> None:
         """Write a rendered frame to disk without pulling in a GUI toolkit."""
