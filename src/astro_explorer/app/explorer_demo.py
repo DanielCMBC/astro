@@ -27,8 +27,9 @@ from .explorer import (
     UnknownSystemPositionError,
     ViewState,
 )
+from ..coordinates.frames import SkyPosition
 from .time_controls import TimeControls
-from .vertical_slice import build_slice, load_reference_catalog
+from .vertical_slice import build_slice, host_records, load_reference_catalog
 
 __all__ = ["main", "build_explorer", "render_approach"]
 
@@ -51,20 +52,33 @@ def build_explorer(catalog) -> Explorer:
     targets: list[UniverseTarget] = []
     skipped: list[str] = []
 
-    for host in sorted(catalog["hostname"].unique()):
-        system = build_slice(host, catalog)
-        star = system.star
-        if star.position is None or not star.position.has_distance:
+    # One pass over the catalogue, not one boolean mask per host: with the
+    # full archive that mask alone was a quadratic ~10 s. The star and the
+    # planet count come from host_records(), the same rule build_slice()
+    # uses, so the neighbourhood view and the opened system cannot disagree.
+    hosts: list[str] = []
+    stars: list = []
+    counts: list[int] = []
+    all_rows = catalog.to_dict("records")
+    for host, positions in sorted(catalog.groupby("hostname").indices.items()):
+        star, records = host_records([all_rows[k] for k in positions])
+        hosts.append(host)
+        stars.append(star)
+        counts.append(len(records))
+
+    positions = SkyPosition.cartesian_pc_many(star.position for star in stars)
+    for host, star, count, position in zip(hosts, stars, counts, positions):
+        if not np.all(np.isfinite(position)):
             skipped.append(host)
             continue
         targets.append(
             UniverseTarget(
                 name=host,
-                position_pc=star.position.cartesian_pc(),
+                position_pc=position,
                 temperature_k=star.effective_temperature.value_in(u.K),
                 radius_solar=star.radius.value_in(u.R_sun),
                 distance_pc=star.position.distance.value_in(u.pc),
-                planet_count=len(system.planets),
+                planet_count=count,
             )
         )
 

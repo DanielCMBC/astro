@@ -58,6 +58,14 @@ MAX_TICK_SECONDS = 0.25
 #: Fraction of the window width given to the 3D view at startup.
 VIEWPORT_SHARE = 0.6
 
+#: Labels drawn per frame. The full-archive neighbourhood leaves hundreds of
+#: non-overlapping names in view; past a few dozen they stop being readable.
+#: The selection is always among them.
+MAX_LABELS = 40
+
+#: Most entries shown in the system picker's dropdown while filtering.
+MAX_PICKER_MATCHES = 300
+
 ORBIT_RADIANS_PER_PX = 0.008
 PAN_FRACTION_PER_PX = 0.0015
 ZOOM_STEP = 1.15
@@ -114,13 +122,22 @@ class DemoShell:
             )
 
         ttk.Label(route, text="System:").pack(side="left", padx=(18, 4))
+        # Editable, because with the full archive a readonly list of ~4,800
+        # hosts is unusable: typing filters it, Enter opens the match.
+        self._all_hosts = self.session.hosts()
+        self._host_set = set(self._all_hosts)
         self.system_var = tk.StringVar()
         self.system_combo = ttk.Combobox(
-            route, textvariable=self.system_var, width=16, state="readonly",
-            values=self.session.hosts(),
+            route, textvariable=self.system_var, width=24,
+            values=self._all_hosts[:MAX_PICKER_MATCHES],
         )
         self.system_combo.pack(side="left")
         self.system_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_system_chosen())
+        self.system_combo.bind("<KeyRelease>", self._on_system_typed)
+        self.system_combo.bind("<Return>", self._on_system_entered)
+        ttk.Label(route, text="({0} hosts)".format(len(self._all_hosts))).pack(
+            side="left", padx=(4, 0)
+        )
 
         ttk.Label(route, text="Planet:").pack(side="left", padx=(12, 4))
         self.planet_var = tk.StringVar()
@@ -308,11 +325,37 @@ class DemoShell:
         self.point_var.set("{0}: {1}".format(stop.planet or stop.host, stop.point))
         self._after_change()
 
+    def _host_matches(self, text: str) -> list[str]:
+        needle = text.strip().casefold()
+        if not needle:
+            return self._all_hosts
+        starts = [h for h in self._all_hosts if h.casefold().startswith(needle)]
+        inside = [h for h in self._all_hosts if needle in h.casefold() and h not in starts]
+        return starts + inside
+
+    def _on_system_typed(self, event) -> None:
+        if event.keysym in ("Return", "Up", "Down", "Escape", "Tab"):
+            return
+        matches = self._host_matches(self.system_var.get())
+        self.system_combo["values"] = matches[:MAX_PICKER_MATCHES]
+
+    def _on_system_entered(self, _event=None) -> None:
+        text = self.system_var.get().strip()
+        exact = next((h for h in self._all_hosts if h.casefold() == text.casefold()), None)
+        matches = [exact] if exact else self._host_matches(text)
+        if len(matches) == 1:
+            self.system_var.set(matches[0])
+            self._on_system_chosen()
+        elif matches:
+            self.system_combo["values"] = matches[:MAX_PICKER_MATCHES]
+            self.system_combo.event_generate("<Down>")
+
     def _on_system_chosen(self) -> None:
         host = self.system_var.get()
-        if host:
+        if host in self._host_set:
             self.session.open_system(host)
             self.point_var.set("")
+            self.system_combo["values"] = self._all_hosts[:MAX_PICKER_MATCHES]
             self._after_change()
 
     def _on_planet_chosen(self) -> None:
@@ -540,7 +583,7 @@ class DemoShell:
             image = draw_labels(
                 image,
                 session.explorer.labels(scene, width, height),
-                LabelStyle(),
+                LabelStyle(max_labels=MAX_LABELS),
                 header=self._header(scene, width),
             )
 
@@ -577,10 +620,37 @@ def run(argv=None) -> None:
         "--stop", type=int, default=1,
         help="route stop to open first, 1-{0}".format(len(DEMO_ROUTE)),
     )
+    parser.add_argument(
+        "--catalog", choices=("full", "reference"), default="full",
+        help="every host from the full default-solution snapshot (default), "
+        "or the six-host reference snapshot the MVP was frozen on",
+    )
     args = parser.parse_args(argv)
 
+    import warnings
+
+    from erfa import ErfaWarning
+
+    from ..app.vertical_slice import load_full_catalog, load_reference_catalog
+
+    # About thirty hosts publish epochs years ahead (HAT-P-2 b's periastron
+    # time is in 2034), and ERFA warns that UTC leap seconds that far out are
+    # not known yet. That is seconds of uncertainty on a displayed date, not
+    # a problem with the system - but in a terminal beside a live demo it
+    # reads as an error. Filtered here, in the window, and nowhere else.
+    warnings.filterwarnings("ignore", message=".*dubious year.*", category=ErfaWarning)
+
     root = tk.Tk()
-    DemoShell(root, start=args.stop - 1)
+    root.title("Astro Explorer")
+    # Placing every host takes a few seconds; say so instead of showing
+    # nothing, which reads as a hang.
+    splash = ttk.Label(root, text="Loading the exoplanet catalogue ...", padding=40)
+    splash.pack()
+    root.update()
+    loader = load_full_catalog if args.catalog == "full" else load_reference_catalog
+    session = DemoSession(loader())
+    splash.destroy()
+    DemoShell(root, session, start=args.stop - 1)
     root.mainloop()
 
 

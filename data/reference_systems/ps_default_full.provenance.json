@@ -1,0 +1,16 @@
+{
+  "file": "ps_default_full.csv",
+  "source": "NASA Exoplanet Archive TAP",
+  "table": "ps",
+  "solution_policy": "DEFAULT_SOLUTION",
+  "query": "select pl_name, hostname, pl_letter, pl_orbper, pl_orbpererr1, pl_orbpererr2, pl_orbsmax, pl_orbsmaxerr1, pl_orbsmaxerr2, pl_orbeccen, pl_orbeccenerr1, pl_orbeccenerr2, pl_orbincl, pl_orbinclerr1, pl_orbinclerr2, pl_orblper, pl_orbtper, pl_tranmid, pl_rade, pl_radeerr1, pl_radeerr2, pl_radj, pl_bmasse, pl_bmasseerr1, pl_bmasseerr2, pl_bmassj, pl_bmassprov, pl_dens, pl_eqt, pl_insol, st_teff, st_tefferr1, st_tefferr2, st_rad, st_raderr1, st_raderr2, st_mass, st_masserr1, st_masserr2, st_lum, st_spectype, st_met, st_age, ra, dec, sy_dist, sy_disterr1, sy_disterr2, sy_plx, sy_plxerr1, sy_plxerr2, sy_vmag, sy_gaiamag, discoverymethod, disc_year, disc_facility, default_flag, pl_refname, st_refname, sy_refname, rowupdate from ps where default_flag = 1 order by hostname, pl_name",
+  "retrieved_utc": "2026-11-18T21:06:13.373331+00:00",
+  "rows": 6470,
+  "planets": 6470,
+  "hosts": 4862,
+  "sha256": "706d66fc48594e1c30d3e4241e538645a51257af9e89ea1a3e9d481da750f058",
+  "validation_warnings": [
+    "column 'pl_orbsmax': 2 value(s) outside [1e-05, 10000]",
+    "column 'st_teff': 1 value(s) outside [500, 100000]"
+  ]
+}

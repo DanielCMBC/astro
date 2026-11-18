@@ -155,6 +155,41 @@ class SkyPosition:
             dtype=np.float64,
         )
 
+    @staticmethod
+    def cartesian_pc_many(positions) -> np.ndarray:
+        """ICRS cartesian parsecs for many positions in one Astropy call.
+
+        Row ``k`` equals ``positions[k].cartesian_pc()``, or is NaN where that
+        returns None (no RA/Dec or no usable distance). The per-object path
+        builds one ``SkyCoord`` each, which costs about half a millisecond
+        and dominates loading thousands of hosts.
+        """
+        positions = list(positions)
+        out = np.full((len(positions), 3), np.nan, dtype=np.float64)
+        index, ra, dec, dist = [], [], [], []
+        for k, position in enumerate(positions):
+            if position is None or not position.has_distance:
+                continue
+            r = position.ra.value_in(u.deg)
+            d = position.dec.value_in(u.deg)
+            if r is None or d is None:
+                continue
+            index.append(k)
+            ra.append(r)
+            dec.append(d)
+            dist.append(position.distance.value_in(u.pc))
+        if index:
+            cart = SkyCoord(
+                ra=np.asarray(ra) * u.deg,
+                dec=np.asarray(dec) * u.deg,
+                distance=np.asarray(dist) * u.pc,
+                frame="icrs",
+            ).cartesian
+            out[index, 0] = cart.x.to_value(u.pc)
+            out[index, 1] = cart.y.to_value(u.pc)
+            out[index, 2] = cart.z.to_value(u.pc)
+        return out
+
     def light_years(self) -> Parameter:
         """Distance expressed in light years, preserving status."""
         if not self.distance.is_known:

@@ -68,13 +68,21 @@ __all__ = [
     "SANITY_TARGETS",
     "SystemSlice",
     "load_reference_catalog",
+    "load_full_catalog",
     "build_slice",
+    "host_records",
+    "FULL_SNAPSHOT",
 ]
 
 #: The validated local snapshot the slice reads from. Fetched once from the
 #: NASA archive using the documented default-solution query and committed, so
 #: the slice is reproducible with the network disabled.
 REFERENCE_SNAPSHOT = Path("data/reference_systems/vertical_slice_ps_default.csv")
+
+#: Every host, from the same default-solution query and columns as
+#: ``REFERENCE_SNAPSHOT``. Written by ``scripts/sync_full_catalog.py`` with a
+#: ``.provenance.json`` sidecar recording the query, retrieval time and hash.
+FULL_SNAPSHOT = Path("data/reference_systems/ps_default_full.csv")
 
 #: The eccentricity stress test.
 PRIMARY_TARGET = "HD 80606 b"
@@ -107,6 +115,33 @@ def load_reference_catalog(path=None, resources=None) -> pd.DataFrame:
     frame.attrs["source_table"] = "ps"
     frame.attrs["offline_snapshot"] = True
     frame.attrs["path"] = str(path)
+    return frame
+
+
+def load_full_catalog(resources=None) -> pd.DataFrame:
+    """Every host: the committed full default-solution snapshot.
+
+    Same query, columns and solution policy as :func:`load_reference_catalog`,
+    so the frame is interchangeable with it. Falls back to the reference
+    snapshot when the full one is absent, which keeps a minimal checkout or
+    an old frozen build working - with six hosts instead of every host.
+    """
+    roots = list(resources.roots()) if resources is not None else []
+    roots += [Path(__file__).resolve().parents[3], Path.cwd()]
+    path = next((Path(r) / FULL_SNAPSHOT for r in roots if (Path(r) / FULL_SNAPSHOT).exists()), None)
+    if path is None:
+        return load_reference_catalog(resources=resources)
+    frame = load_reference_catalog(path=path)
+    sidecar = path.with_suffix(".provenance.json")
+    if sidecar.exists():
+        import json
+
+        try:
+            provenance = json.loads(sidecar.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            provenance = {}
+        frame.attrs["retrieved"] = provenance.get("retrieved_utc")
+        frame.attrs["query"] = provenance.get("query")
     return frame
 
 
@@ -628,6 +663,35 @@ def _clean_reference(reference) -> str:
     return text or "unknown"
 
 
+def host_records(
+    rows,
+    *,
+    policy: SolutionPolicy = SolutionPolicy.DEFAULT_SOLUTION,
+) -> tuple[StarRecord, list[PlanetRecord]]:
+    """One host's planet records, innermost first, and its representative star.
+
+    Within a default solution each planet row may cite a different stellar
+    paper, so the same host can carry different temperatures or radii on
+    different rows. The star is taken from the innermost planet's row - the
+    one rule, used by both :func:`build_slice` and the neighbourhood view, so
+    a star never shows one temperature from afar and another up close.
+
+    ``rows`` is the host's catalogue rows, as a DataFrame or as row mappings
+    already converted - the bulk path converts the whole catalogue once,
+    because ``DataFrame.to_dict`` slices every column on every call.
+    """
+    if isinstance(rows, pd.DataFrame):
+        rows = rows.to_dict("records")
+    records = [build_planet_record(row, policy=policy) for row in rows]
+    records.sort(
+        key=lambda r: (
+            r.semimajor_axis.value_in(u.au) is None,
+            r.semimajor_axis.value_in(u.au) or 0.0,
+        )
+    )
+    return records[0].host, records
+
+
 def build_slice(
     host_name: str,
     catalog: pd.DataFrame | None = None,
@@ -647,15 +711,7 @@ def build_slice(
             )
         )
 
-    records = [build_planet_record(row.to_dict(), policy=policy) for _, row in rows.iterrows()]
-    records.sort(
-        key=lambda r: (
-            r.semimajor_axis.value_in(u.au) is None,
-            r.semimajor_axis.value_in(u.au) or 0.0,
-        )
-    )
-
-    star = records[0].host
+    star, records = host_records(rows, policy=policy)
     # The system can be rendered without knowing where it sits in the galaxy;
     # requiring a distance would exclude every host with an unusable parallax.
     host_pc = None

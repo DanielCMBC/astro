@@ -221,6 +221,13 @@ class Explorer:
     #: is never quietly violated to carry a local offset.
     _camera_local: FramedPosition | None = field(default=None, repr=False)
 
+    #: The neighbourhood's star primitives, keyed on what they depend on:
+    #: the universe frame (and its origin) and the target list. With the
+    #: full archive, rebuilding ~4,800 of them every frame cost ~0.5 s.
+    #: ``RenderStar`` is frozen and LOD assignment never touches stars, so
+    #: sharing the objects between frames is safe.
+    _universe_stars: tuple | None = field(default=None, repr=False, compare=False)
+
     def __post_init__(self) -> None:
         if self._camera_absolute_pc is not None:
             self._camera_absolute_pc = np.asarray(
@@ -556,19 +563,29 @@ class Explorer:
         from ..assets.procedural import star_display_color
 
         scene = SceneDescription(unit_label="pc")
-        for target in self.targets:
-            local = self.universe.from_absolute_pc(target.position_pc)
-            colour = star_display_color(target.temperature_k)
-            scene.stars.append(
-                RenderStar(
-                    identifier=target.name,
-                    position_local=local.to_render(),
-                    radius_display=UNIVERSE_STAR_DISPLAY_PC,
-                    color=colour.stylized if colour else (1.0, 0.95, 0.85),
-                    temperature_k=target.temperature_k,
-                    label=target.name,
+        key = (
+            id(self.universe),
+            self.universe.origin_pc.tobytes(),
+            id(self.targets),
+            len(self.targets),
+        )
+        if self._universe_stars is None or self._universe_stars[0] != key:
+            stars = []
+            for target in self.targets:
+                local = self.universe.from_absolute_pc(target.position_pc)
+                colour = star_display_color(target.temperature_k)
+                stars.append(
+                    RenderStar(
+                        identifier=target.name,
+                        position_local=local.to_render(),
+                        radius_display=UNIVERSE_STAR_DISPLAY_PC,
+                        color=colour.stylized if colour else (1.0, 0.95, 0.85),
+                        temperature_k=target.temperature_k,
+                        label=target.name,
+                    )
                 )
-            )
+            self._universe_stars = (key, stars)
+        scene.stars.extend(self._universe_stars[1])
         scene.annotations.append(
             "Stellar neighbourhood: {0} host star(s), drawn at a fixed display "
             "size that is not a physical radius.".format(len(self.targets))

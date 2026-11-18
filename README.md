@@ -105,6 +105,11 @@ right. A route of four stops - Kepler-11, HD 80606 b, WASP-39 b and
 TRAPPIST-1 e as the fallback - is on the toolbar. See
 [`docs/mvp-demo.md`](docs/mvp-demo.md).
 
+It loads every host the NASA archive publishes a default solution for -
+6,470 planets around 4,862 stars - and the system picker filters as you
+type. `--catalog reference` opens the six-host snapshot the MVP froze on.
+See [`docs/full-catalog.md`](docs/full-catalog.md).
+
 ## The 3D vertical slice
 
 One host system, correct at every stage from the local snapshot to the
@@ -232,6 +237,7 @@ resource in `assets/manager.py` is enough to get it bundled.
 * [`docs/vertical-slice.md`](docs/vertical-slice.md)
 * [`docs/orbital-semantics.md`](docs/orbital-semantics.md)
 * [`docs/multi-planet.md`](docs/multi-planet.md)
+* [`docs/full-catalog.md`](docs/full-catalog.md)
 * [`docs/explorer.md`](docs/explorer.md)
 * [`docs/explorer-b.md`](docs/explorer-b.md)
 * [`docs/explorer-c.md`](docs/explorer-c.md)

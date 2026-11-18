@@ -33,7 +33,7 @@ from ..spectroscopy.planet_spectra import planet_spectra
 from .explorer import UnknownSystemPositionError, ViewState
 from .explorer_demo import build_explorer
 from .time_controls import TimeControls
-from .vertical_slice import build_slice, load_reference_catalog
+from .vertical_slice import build_slice, load_full_catalog
 
 __all__ = ["DEMO_ROUTE", "DemoSession", "DemoStop", "FULL_CATALOG"]
 
@@ -104,7 +104,7 @@ class DemoSession:
         self.catalog = (
             catalog
             if catalog is not None
-            else load_reference_catalog(resources=self.resources)
+            else load_full_catalog(resources=self.resources)
         )
         self.explorer = build_explorer(self.catalog)
         self.system = None
