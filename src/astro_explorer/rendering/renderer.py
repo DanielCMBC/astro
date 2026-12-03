@@ -25,6 +25,8 @@ __all__ = [
     "GuideStyle",
     "RenderStar",
     "RenderPlanet",
+    "RenderSurface",
+    "SURFACE_PATTERNS",
     "RenderOrbit",
     "RenderZone",
     "RenderGuide",
@@ -77,6 +79,78 @@ class RenderStar:
         object.__setattr__(self, "position_local", _as_float32_position(self.position_local))
 
 
+#: Texture generators ``surface_bake.frag`` implements, in the order of its
+#: ``u_pattern`` switch.
+SURFACE_PATTERNS = ("plain", "banded", "ice_giant", "haze", "rocky", "icy", "lava")
+
+
+def _as_color(value, name: str) -> tuple[float, float, float]:
+    color = tuple(float(c) for c in value)
+    if len(color) != 3 or not all(np.isfinite(color)):
+        raise ValueError("{0} must be three finite numbers".format(name))
+    return color
+
+
+@dataclass(frozen=True)
+class RenderSurface:
+    """How to bake one planet's surface texture: a pattern and numbers.
+
+    Built by the scene builder from an
+    :class:`~astro_explorer.assets.surfaces.SurfaceAppearance`. Like every
+    render primitive it carries no science - no temperature, no size class -
+    only what the texture generator needs. It is hashable, because the
+    backend bakes each distinct surface once and keys its cache on it.
+    """
+
+    pattern: str
+    seed: int
+    palette: tuple
+    band_frequency: float = 0.0
+    contrast: float = 0.5
+    turbulence: float = 0.4
+    features: float = 0.3
+    emission_color: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    emission: float = 0.0
+    haze_color: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    haze: float = 0.0
+    night_glow: float = 0.0
+
+    def __post_init__(self) -> None:
+        if self.pattern not in SURFACE_PATTERNS:
+            raise ValueError(
+                "unknown surface pattern {0!r}; known: {1}".format(
+                    self.pattern, ", ".join(SURFACE_PATTERNS)
+                )
+            )
+        if len(self.palette) != 3:
+            raise ValueError("a surface palette has exactly three colours")
+        object.__setattr__(
+            self,
+            "palette",
+            tuple(_as_color(c, "palette colour") for c in self.palette),
+        )
+        object.__setattr__(self, "emission_color", _as_color(self.emission_color, "emission_color"))
+        object.__setattr__(self, "haze_color", _as_color(self.haze_color, "haze_color"))
+        object.__setattr__(self, "seed", int(self.seed) & 0xFFFFFFFF)
+
+    @property
+    def pattern_index(self) -> int:
+        return SURFACE_PATTERNS.index(self.pattern)
+
+    @property
+    def seed_offset(self) -> tuple[float, float, float]:
+        """A noise-domain offset derived from the seed.
+
+        Kept to a few hundred units so float32 noise keeps its precision.
+        """
+        s = self.seed
+        return (
+            float(s & 0x3FF) * 0.37,
+            float((s >> 10) & 0x3FF) * 0.41,
+            float((s >> 20) & 0x3FF) * 0.43,
+        )
+
+
 @dataclass(frozen=True)
 class RenderPlanet:
     """A planet, ready to draw.
@@ -95,9 +169,19 @@ class RenderPlanet:
     roughness: float = 0.8
     label: str = ""
     lod: int = 2
+    #: Baked texture to draw with; ``None`` keeps the untextured material.
+    surface: RenderSurface | None = None
+    #: Unit vector the texture's poles are aligned with, in the scene's
+    #: axes. The scene builder sets it to the drawn orbit's normal.
+    pole_local: np.ndarray = field(default_factory=lambda: np.array([0.0, 1.0, 0.0], dtype=np.float32))
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "position_local", _as_float32_position(self.position_local))
+        pole = _as_float32_position(self.pole_local)
+        norm = float(np.linalg.norm(pole))
+        if norm < 1e-6:
+            raise ValueError("a planet's pole must be a non-zero vector")
+        object.__setattr__(self, "pole_local", (pole / norm).astype(np.float32))
 
 
 @dataclass(frozen=True)
@@ -412,6 +496,9 @@ PROGRAMS = {
     "star": ("star.vert", "star.frag"),
     "rocky": ("planet.vert", "rocky.frag"),
     "gas_giant": ("planet.vert", "gas_giant.frag"),
+    "surface": ("planet_surface.vert", "surface.frag"),
+    "surface_bake": ("fullscreen.vert", "surface_bake.frag"),
+    "star_glow": ("star_glow.vert", "star_glow.frag"),
     "atmosphere": ("planet_atmosphere.vert", "atmosphere.frag"),
     "orbit": ("orbit.vert", "orbit.frag"),
     "zone": ("zone.vert", "zone.frag"),

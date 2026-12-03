@@ -110,6 +110,12 @@ It loads every host the NASA archive publishes a default solution for -
 type. `--catalog reference` opens the six-host snapshot the MVP froze on.
 See [`docs/full-catalog.md`](docs/full-catalog.md).
 
+Planets are drawn with generated surface textures and stars with
+granulation and glow, in the manner of NASA's Eyes on Exoplanets. The
+texture is chosen from the planet's size class and equilibrium temperature
+(Sudarsky classes for giants), and the inspector labels every one a
+procedural visualisation. See [`docs/textures.md`](docs/textures.md).
+
 ## The 3D vertical slice
 
 One host system, correct at every stage from the local snapshot to the
@@ -238,6 +244,7 @@ resource in `assets/manager.py` is enough to get it bundled.
 * [`docs/orbital-semantics.md`](docs/orbital-semantics.md)
 * [`docs/multi-planet.md`](docs/multi-planet.md)
 * [`docs/full-catalog.md`](docs/full-catalog.md)
+* [`docs/textures.md`](docs/textures.md)
 * [`docs/explorer.md`](docs/explorer.md)
 * [`docs/explorer-b.md`](docs/explorer-b.md)
 * [`docs/explorer-c.md`](docs/explorer-c.md)

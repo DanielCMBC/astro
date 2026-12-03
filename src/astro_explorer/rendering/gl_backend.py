@@ -18,6 +18,7 @@ module only when it is installed.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -26,7 +27,7 @@ import numpy as np
 from .camera import Camera
 from .materials import MATERIALS
 from .mesh import Mesh, icosphere
-from .renderer import SceneDescription, ShaderLibrary
+from .renderer import RenderSurface, SceneDescription, ShaderLibrary
 
 __all__ = [
     "GLRenderer",
@@ -108,6 +109,22 @@ class RenderSettings:
     guide_line_width: float = 1.5
     #: Screen-space dash period for a guide whose orientation was assumed.
     guide_dash_period: float = 0.02
+    #: Draw planets that carry a :class:`RenderSurface` with their baked
+    #: texture. Off falls back to the untextured material shaders.
+    surface_textures: bool = True
+    #: Baked texture size (equirectangular, so width = 2 x height).
+    surface_texture_size: tuple[int, int] = (1024, 512)
+    #: Layers in the surface atlas: distinct baked surfaces kept on the GPU
+    #: before the least recently drawn is replaced. The largest system in
+    #: the catalogue has eight planets; the atlas grows if a scene needs more.
+    surface_cache_size: int = 24
+    planet_exposure: float = 1.5
+    #: Glow halo around stars (glare, not data).
+    star_glow: bool = True
+    glow_scale: float = 4.5
+    glow_min_pixels: float = 5.0
+    glow_max_pixels: float = 420.0
+    glow_intensity: float = 0.9
 
 
 class GLRenderer:
@@ -146,6 +163,14 @@ class GLRenderer:
         #: a single frame and obvious only several passes later.
         self.check_pass_state = True
         self._blend_enabled = False
+
+        #: Surface -> atlas layer, least recently drawn first.
+        self._surfaces: OrderedDict = OrderedDict()
+        self._atlas = None
+        self._atlas_capacity = 0
+        self._bake_target = None
+        #: Surfaces baked over this renderer's lifetime (for tests and timing).
+        self.surface_bakes = 0
 
         #: Draw calls issued by the last frame, for the batching tests.
         self.last_planet_draw_calls = 0
@@ -362,6 +387,13 @@ class GLRenderer:
         """Draw one frame and return it as an ``(H, W, 3)`` uint8 array."""
         import moderngl
 
+        # Bake any surface this frame needs before the frame target is
+        # bound: a bake draws into its own framebuffer.
+        if self.settings.surface_textures:
+            self.prepare_surfaces(
+                planet.surface for planet in scene.planets if planet.surface is not None
+            )
+
         target = self._msaa or self._resolve
         target.use()
         self.ctx.clear(*self.settings.background)
@@ -384,6 +416,11 @@ class GLRenderer:
         self.last_guide_draw_calls = 0
         self._draw_stars(scene, view_projection, camera_position, time)
         self._draw_planets(scene, view_projection, camera_position, star_position)
+        # Glare after the bodies, so a planet in front of its star still
+        # gets the halo over its edge, and before the overlays, so orbit
+        # lines and guides stay readable through it.
+        if self.settings.star_glow:
+            self._draw_star_glow(scene, view_projection, camera)
         # Zones first: they are translucent ground the orbits and bodies
         # are read against, so they must never paint over an orbit line.
         if self.settings.draw_zones:
@@ -436,15 +473,28 @@ class GLRenderer:
         if not scene.planets:
             return
 
+        textured = []
+        untextured = []
+        for planet in scene.planets:
+            if planet.surface is not None and self.settings.surface_textures:
+                textured.append(planet)
+            else:
+                untextured.append(planet)
+
         # Group by (material, LOD) so each shader family at each detail
         # level is a single instanced draw. A six-planet system where the
         # inner three are close and the outer three distant costs at most
         # two draws, not six.
         by_group: dict[tuple, list] = {}
-        for planet in scene.planets:
+        for planet in untextured:
             by_group.setdefault((planet.material_id, int(planet.lod)), []).append(planet)
 
-        self.last_planet_draw_calls = len(by_group)
+        # Textured planets share one texture array, so they batch the same
+        # way: one draw per LOD, whatever their surfaces.
+        textured_draws = self._draw_textured_planets(
+            textured, view_projection, camera_position, star_position
+        )
+        self.last_planet_draw_calls = len(by_group) + textured_draws
 
         for (material_id, lod), planets in by_group.items():
             definition = MATERIALS.get(material_id, MATERIALS["rocky"])
@@ -476,6 +526,234 @@ class GLRenderer:
                 lod=lod,
             )
             vao.render(instances=len(planets))
+            vao.release()
+            buffer.release()
+
+    # -- surfaces --------------------------------------------------------
+    #: Per-instance layout of a textured planet: where it is, which layer of
+    #: the surface atlas it samples, how its texture is oriented and how it
+    #: is lit. Everything the surface shader needs, so every textured planet
+    #: at one LOD is a single instanced draw.
+    _SURFACE_FIELDS = [
+        ("instance_position", "3f", 12),
+        ("instance_radius", "1f", 4),
+        ("instance_layer", "1f", 4),
+        ("instance_axis_x", "3f", 12),
+        ("instance_axis_y", "3f", 12),
+        ("instance_axis_z", "3f", 12),
+        ("instance_emission_color", "3f", 12),
+        ("instance_emission", "4f", 16),
+        ("instance_haze_color", "3f", 12),
+        ("instance_haze", "2f", 8),
+    ]
+
+    def _ensure_atlas(self, layers: int) -> None:
+        """Allocate (or grow) the texture array baked surfaces live in."""
+        import moderngl
+
+        width, height = (int(v) for v in self.settings.surface_texture_size)
+        capacity = max(int(self.settings.surface_cache_size), layers, 1)
+        if self._atlas is not None and self._atlas_capacity >= layers:
+            return
+        if self._atlas is not None:
+            # Growing loses the baked layers; rebaking is a few ms each.
+            self._atlas.release()
+            self._surfaces.clear()
+        self._atlas = self.ctx.texture_array((width, height, capacity), 4, dtype="f1")
+        self._atlas.filter = (moderngl.LINEAR_MIPMAP_LINEAR, moderngl.LINEAR)
+        self._atlas.repeat_x = True
+        self._atlas.repeat_y = False
+        try:
+            self._atlas.anisotropy = 8.0
+        except Exception:  # pragma: no cover - driver without the extension
+            pass
+        self._atlas_capacity = capacity
+        if self._bake_target is None:
+            texture = self.ctx.texture((width, height), 4, dtype="f1")
+            self._bake_target = (texture, self.ctx.framebuffer(color_attachments=[texture]))
+
+    def _bake(self, surface: RenderSurface, layer: int) -> None:
+        """Draw ``surface`` into the bake target and copy it into ``layer``.
+
+        ModernGL cannot attach one layer of a texture array to a
+        framebuffer, so the bake renders to a 2D target and is copied in.
+        """
+        import moderngl
+
+        texture, framebuffer = self._bake_target
+        program = self._program("surface_bake")
+        values = {
+            "u_pattern": surface.pattern_index,
+            "u_seed": surface.seed_offset,
+            "u_color_a": surface.palette[0],
+            "u_color_b": surface.palette[1],
+            "u_color_c": surface.palette[2],
+            "u_band_frequency": float(surface.band_frequency),
+            "u_contrast": float(surface.contrast),
+            "u_turbulence": float(surface.turbulence),
+            "u_features": float(surface.features),
+        }
+        for name, value in values.items():
+            if name in program:
+                program[name].value = value
+        vao = self.ctx.vertex_array(program, [])
+        try:
+            framebuffer.use()
+            self.ctx.disable(moderngl.DEPTH_TEST)
+            vao.render(moderngl.TRIANGLES, vertices=3)
+        finally:
+            self.ctx.enable(moderngl.DEPTH_TEST)
+            vao.release()
+        width, height = texture.size
+        self._atlas.write(texture.read(), viewport=(0, 0, layer, width, height, 1))
+        self.surface_bakes += 1
+
+    def prepare_surfaces(self, surfaces) -> dict:
+        """Bake whatever of ``surfaces`` is not in the atlas; return the layers.
+
+        A layer in use this frame is never evicted to make room for another
+        surface of the same frame. The atlas grows if one scene needs more
+        layers than it has.
+        """
+        wanted = list(dict.fromkeys(surfaces))
+        if not wanted:
+            return {}
+        self._ensure_atlas(len(wanted))
+        baked = False
+        for surface in wanted:
+            if surface in self._surfaces:
+                self._surfaces.move_to_end(surface)
+                continue
+            used = set(self._surfaces.values())
+            free = next((k for k in range(self._atlas_capacity) if k not in used), None)
+            if free is None:
+                victim = next(key for key in self._surfaces if key not in wanted)
+                free = self._surfaces.pop(victim)
+            self._bake(surface, free)
+            self._surfaces[surface] = free
+            baked = True
+        if baked:
+            self._atlas.build_mipmaps()
+        return {surface: self._surfaces[surface] for surface in wanted}
+
+    def surface_texture(self, surface: RenderSurface) -> np.ndarray:
+        """The baked texture for ``surface`` as an ``(H, W, 4)`` uint8 array.
+
+        For tests and tooling; drawing never reads a texture back.
+        """
+        layer = self.prepare_surfaces([surface])[surface]
+        width, height = (int(v) for v in self.settings.surface_texture_size)
+        data = self._atlas.read()
+        layers = np.frombuffer(data, dtype=np.uint8).reshape(-1, height, width, 4)
+        return layers[layer].copy()
+
+    @staticmethod
+    def _pole_basis(pole) -> tuple[tuple, tuple, tuple]:
+        """Orthonormal axes with ``z`` along ``pole``; longitude zero is arbitrary."""
+        z = np.asarray(pole, dtype=np.float64)
+        z = z / (np.linalg.norm(z) or 1.0)
+        reference = np.array([0.0, 1.0, 0.0]) if abs(z[1]) < 0.9 else np.array([1.0, 0.0, 0.0])
+        x = np.cross(reference, z)
+        x /= np.linalg.norm(x)
+        y = np.cross(z, x)
+        return tuple(map(float, x)), tuple(map(float, y)), tuple(map(float, z))
+
+    def _surface_instance(self, planet, layer: int) -> np.ndarray:
+        surface = planet.surface
+        axis_x, axis_y, axis_z = self._pole_basis(planet.pole_local)
+        lava = surface.pattern == "lava"
+        atmosphere = surface.pattern in ("banded", "ice_giant", "haze")
+        return np.concatenate(
+            [
+                planet.position_local,
+                [planet.radius_display, float(layer)],
+                axis_x,
+                axis_y,
+                axis_z,
+                surface.emission_color,
+                # emission, texture-masked, day-side weighted, night glow
+                [surface.emission, 1.0 if lava else 0.0, 1.0 if lava else 0.0, surface.night_glow],
+                surface.haze_color,
+                [surface.haze, 0.18 if atmosphere else 0.0],
+            ]
+        )
+
+    def _draw_textured_planets(self, planets, view_projection, camera_position, star_position) -> int:
+        """One instanced draw per LOD for every textured planet; returns the draw count."""
+        if not planets:
+            return 0
+        layers = self.prepare_surfaces(planet.surface for planet in planets)
+
+        program = self._program("surface")
+        program["u_view_projection"].write(view_projection)
+        program["u_camera_position"].value = camera_position
+        program["u_star_position"].value = star_position
+        for name, value in (
+            ("u_exposure", float(self.settings.planet_exposure)),
+            ("u_ambient", 0.02),
+            ("u_surfaces", 0),
+        ):
+            if name in program:
+                program[name].value = value
+        self._atlas.use(location=0)
+
+        by_lod: dict[int, list] = {}
+        for planet in planets:
+            by_lod.setdefault(int(planet.lod), []).append(planet)
+        for lod, group in by_lod.items():
+            instances = np.vstack(
+                [self._surface_instance(planet, layers[planet.surface]) for planet in group]
+            )
+            vao, buffer = self._sphere_vao(program, instances, self._SURFACE_FIELDS, lod=lod)
+            vao.render(instances=len(group))
+            vao.release()
+            buffer.release()
+        return len(by_lod)
+
+    # -- star glow -------------------------------------------------------
+    def _draw_star_glow(self, scene, view_projection, camera) -> None:
+        """Additive halo billboards for every star, in one instanced draw."""
+        import moderngl
+
+        if not scene.stars:
+            return
+        program = self._program("star_glow")
+        program["u_view_projection"].write(view_projection)
+        values = {
+            "u_viewport": (float(self.settings.width), float(self.settings.height)),
+            "u_projection_scale": float(1.0 / np.tan(0.5 * camera.fov_y_rad)),
+            "u_glow_scale": float(self.settings.glow_scale),
+            "u_min_pixels": float(self.settings.glow_min_pixels),
+            "u_max_pixels": float(self.settings.glow_max_pixels),
+            "u_intensity": float(self.settings.glow_intensity),
+        }
+        for name, value in values.items():
+            if name in program:
+                program[name].value = value
+
+        data = scene.star_instance_buffer()
+        buffer = self.ctx.buffer(np.ascontiguousarray(data, dtype="f4").tobytes())
+        layout, names = self._binding(
+            program,
+            [
+                ("instance_position", "3f", 12),
+                ("instance_radius", "1f", 4),
+                ("instance_color", "3f", 12),
+            ],
+            per_instance=True,
+        )
+        vao = self.ctx.vertex_array(program, [(buffer, layout, *names)])
+        try:
+            with self._overlay_pass("star_glow"):
+                # Light adds: two overlapping halos are brighter, never darker.
+                self.ctx.blend_func = moderngl.ONE, moderngl.ONE
+                self.ctx.disable(moderngl.CULL_FACE)
+                try:
+                    vao.render(moderngl.TRIANGLE_STRIP, vertices=4, instances=len(scene.stars))
+                finally:
+                    self.ctx.enable(moderngl.CULL_FACE)
+                    self.ctx.blend_func = moderngl.SRC_ALPHA, moderngl.ONE_MINUS_SRC_ALPHA
+        finally:
             vao.release()
             buffer.release()
 
@@ -835,6 +1113,15 @@ class GLRenderer:
         mpimg.imsave(str(path), image)
 
     def release(self) -> None:
+        self._surfaces.clear()
+        if self._atlas is not None:
+            self._atlas.release()
+            self._atlas = None
+        if self._bake_target is not None:
+            texture, framebuffer = self._bake_target
+            framebuffer.release()
+            texture.release()
+            self._bake_target = None
         for program in self._programs.values():
             program.release()
         self._programs.clear()

@@ -38,6 +38,7 @@ __all__ = [
     "InfoPanel",
     "build_star_panel",
     "build_planet_panel",
+    "appearance_section",
     "build_system_panel",
 ]
 
@@ -304,6 +305,48 @@ def build_star_panel(star, *, generation: int = 0) -> InfoPanel:
     )
 
 
+def appearance_section(record) -> PanelSection:
+    """How the planet is drawn, and that it is not a picture of it.
+
+    Every row is a display choice, so every row is marked as an assumption:
+    the archetype, the imagery badge and the texture's orientation. The
+    texture itself comes from the same function, so the words and the
+    picture cannot disagree.
+    """
+    from ..assets.surfaces import surface_for_record
+
+    appearance = surface_for_record(record)
+    return PanelSection(
+        "Appearance",
+        [
+            ParameterRow(
+                label="Surface",
+                value_text=appearance.label,
+                emphasis=Emphasis.ASSUMED,
+                source="assets.surfaces",
+                note="chosen from {0}".format(appearance.basis),
+            ),
+            ParameterRow(
+                label="Imagery",
+                value_text=appearance.badge,
+                emphasis=Emphasis.ASSUMED,
+                source=appearance.asset_type.value,
+            ),
+            ParameterRow(
+                label="Texture pole",
+                value_text="aligned with the drawn orbit",
+                emphasis=Emphasis.ASSUMED,
+                note="zero obliquity assumed; no obliquity is published",
+            ),
+        ],
+        caveat=(
+            "No exoplanet has been imaged in enough detail to map. The texture "
+            "illustrates the class this planet's size and temperature put it "
+            "in; its pattern is generated, not observed."
+        ),
+    )
+
+
 def build_planet_panel(
     record, phase: PhaseSolution | None = None, *, generation: int = 0
 ) -> InfoPanel:
@@ -393,6 +436,7 @@ def build_planet_panel(
             )
         )
     sections.append(PanelSection("Provenance", validity_rows))
+    sections.append(appearance_section(record))
 
     return InfoPanel(
         entity_id=str(identity) if identity else record.name,

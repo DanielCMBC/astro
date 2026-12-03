@@ -19,6 +19,7 @@ import astropy.units as u
 import numpy as np
 
 from ..assets.procedural import planet_material, star_display_color
+from ..assets.surfaces import SurfaceAppearance, surface_for_record
 from ..coordinates.floating_origin import Scale, SceneGraph
 from ..coordinates.system_frame import SystemFrame
 from ..physics.orbital_elements import position_at_mean_anomaly
@@ -39,11 +40,14 @@ from .renderer import (
     RenderOrbit,
     RenderPlanet,
     RenderStar,
+    RenderSurface,
     RenderZone,
     SceneDescription,
 )
 
 __all__ = [
+    "render_surface",
+    "orbit_pole",
     "build_system_scene",
     "build_frame_scene",
     "orbit_path",
@@ -604,6 +608,45 @@ def orientation_guides(
 
     return overlay
 
+def render_surface(appearance: SurfaceAppearance) -> RenderSurface:
+    """The display numbers of an appearance, without its reasons."""
+    return RenderSurface(
+        pattern=appearance.pattern.value,
+        seed=appearance.seed,
+        palette=appearance.palette,
+        band_frequency=appearance.band_frequency,
+        contrast=appearance.contrast,
+        turbulence=appearance.turbulence,
+        features=appearance.features,
+        emission_color=appearance.emission_color,
+        emission=appearance.emission,
+        haze_color=appearance.haze_color,
+        haze=appearance.haze,
+        night_glow=appearance.night_glow,
+    )
+
+
+def orbit_pole(place, display) -> np.ndarray:
+    """Unit normal of the orbit *as drawn*, in render axes.
+
+    ``place`` maps a host-relative AU offset to a render position. Two
+    points a quarter-orbit apart, placed exactly as the planet is, span the
+    drawn orbital plane, so the normal is right whatever the frame does with
+    the offset - and it points along the orbital angular momentum. A
+    planet's texture is aligned with it: zero obliquity, which is a display
+    assumption (no exoplanet obliquity is in the catalogue) and is said so
+    in the inspector.
+    """
+    origin = np.asarray(place(np.zeros(3)), dtype=np.float64)
+    a = np.asarray(place(position_at_mean_anomaly(display, 0.0)), dtype=np.float64) - origin
+    b = np.asarray(place(position_at_mean_anomaly(display, 0.5 * np.pi)), dtype=np.float64) - origin
+    normal = np.cross(a, b)
+    norm = float(np.linalg.norm(normal))
+    if not np.isfinite(norm) or norm == 0.0:
+        return np.array([0.0, 1.0, 0.0])
+    return normal / norm
+
+
 def _orbit_is_assumed(elements) -> bool:
     """True when any element used to draw the path was substituted."""
     display = elements.for_display()
@@ -718,6 +761,9 @@ def build_system_scene(
         )
         definition = material_for(material.material_class)
 
+        def place(offset, _host=host_position_pc):
+            return graph.planet_render_position(_host, offset)
+
         scene.planets.append(
             RenderPlanet(
                 identifier=str(record.entity_id) if record.entity_id else record.name,
@@ -731,6 +777,8 @@ def build_system_scene(
                 banding=material.banding,
                 roughness=material.roughness,
                 label=record.name,
+                surface=render_surface(surface_for_record(record)),
+                pole_local=orbit_pole(place, display),
             )
         )
 
@@ -908,6 +956,9 @@ def build_frame_scene(
         )
         definition = material_for(material.material_class)
 
+        def place(offset):
+            return frame.place_planet(offset).values
+
         scene.planets.append(
             RenderPlanet(
                 identifier=str(record.entity_id) if record.entity_id else record.name,
@@ -921,6 +972,8 @@ def build_frame_scene(
                 banding=material.banding,
                 roughness=material.roughness,
                 label=record.name,
+                surface=render_surface(surface_for_record(record)),
+                pole_local=orbit_pole(place, display),
             )
         )
 

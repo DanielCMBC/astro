@@ -73,6 +73,7 @@ module that pretends to be an integration is worse than its absence.
 | 5 - multi-planet SystemFrame rendering (review section 15) | done: see [`multi-planet.md`](multi-planet.md). Kepler-11, TRAPPIST-1 and HD 219134; batched orbits, per-system LOD, labels, system panel, physical time controls. |
 | 6 - offline scientific database | partly: SQLite store, staging, validation and atomic replace exist; Parquet spectra and provenance queries pending |
 | 6a - every host in the explorer | done: see [`full-catalog.md`](full-catalog.md). The full `ps` default-solution snapshot (6,470 planets, 4,862 hosts), validated and committed with a provenance record; neighbourhood and labels made fast enough to use. |
+| 6b - surface textures and star glow | done: see [`textures.md`](textures.md). Per-planet surfaces baked on the GPU into a texture array from size class and T_eq (Sudarsky classes for giants), aligned with the drawn orbit, labelled in the inspector; star granulation, wavelength-dependent limb darkening and glow. |
 | 7-11 | not started |
 
 ### Phase 4 acceptance criteria

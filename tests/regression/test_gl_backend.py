@@ -423,11 +423,15 @@ def test_a_six_planet_system_costs_one_orbit_draw_call(renderer):
     # Six orbits, one draw call - the point of batching them.
     assert renderer.last_orbit_draw_calls == 1
 
-    # Planets cost one instanced draw per (material, LOD) group, never one
-    # per planet. Kepler-11's six span two material classes at one LOD.
-    materials = {planet.material_id for planet in scene.planets}
-    levels = {int(planet.lod) for planet in scene.planets}
-    assert renderer.last_planet_draw_calls == len(materials) * len(levels)
+    # Planets cost one instanced draw per group, never one per planet. An
+    # untextured planet groups by (material, LOD); a textured one samples
+    # the shared surface atlas, so textured planets group by LOD alone.
+    textured = [p for p in scene.planets if p.surface is not None]
+    untextured = [p for p in scene.planets if p.surface is None]
+    expected = len({(p.material_id, int(p.lod)) for p in untextured}) + len(
+        {int(p.lod) for p in textured}
+    )
+    assert renderer.last_planet_draw_calls == expected
     assert renderer.last_planet_draw_calls < len(scene.planets)
     assert _lit_pixels(image) > 100
 

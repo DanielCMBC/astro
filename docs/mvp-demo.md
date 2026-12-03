@@ -49,7 +49,7 @@ and evidence tabs, then the research roadmap.
 
 | Input | Action |
 |---|---|
-| left drag / click | orbit the view / select a body (in the neighbourhood view, a host star opens its system) |
+| left drag / click | orbit the view / select a body; clicking empty space clears the selection (in the neighbourhood view, a host star opens its system) |
 | right drag, wheel | pan, zoom |
 | space | play or pause physical time |
 | Left / Right | step a quarter of the selected planet's period; no step, and the `±1/4 P` buttons disabled, with the host star selected or a period unknown |
@@ -57,7 +57,14 @@ and evidence tabs, then the research roadmap.
 
 The time rate presets, the habitable-zone, orientation-guide,
 unpublished-orientation and label toggles, the system and planet pickers and
-Enter/Leave system are on the toolbar. Keys act while the 3D view has focus.
+Enter/Leave system are on the toolbar.
+
+Keys act only while the 3D view has focus. The science tabs and the toolbar
+widgets take keyboard focus when used, and the canvas draws no visible focus
+ring. A stationary right-click restores viewport focus without picking; do
+not use a bare left-click just to focus, because it is a pick gesture and a
+miss clears the selection. Space while a toolbar widget has focus activates
+that widget instead of play/pause.
 
 ## Arrival framing
 
